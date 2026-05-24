@@ -1,0 +1,26 @@
+[Unit]
+Description=GitHub Actions self-hosted runner (org-wide)
+Documentation=https://github.com/myoung34/docker-github-actions-runner
+After=network-online.target podman.socket
+Wants=network-online.target podman.socket
+
+[Container]
+Image=docker.io/myoung34/github-runner:latest
+ContainerName=github-runner
+EnvironmentFile=/etc/github-runner/env
+# Mount the host's podman socket as /var/run/docker.sock so jobs that
+# spawn child containers (e.g. `docker run ghcr.io/opentofu/opentofu`)
+# work via podman's docker-compat. Requires podman.socket enabled on
+# the host (install.sh does that at bake time).
+Volume=/var/run/podman/podman.sock:/var/run/docker.sock:Z
+# Runner _work/ persists across container restarts so cached layers
+# and tool installs survive.
+Volume=/var/lib/github-runner:/tmp/_work:Z
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target default.target
