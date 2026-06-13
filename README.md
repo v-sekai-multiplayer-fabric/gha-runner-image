@@ -1,43 +1,36 @@
-# gha-runner-image
+# gha-runner-quadlet
 
-V-Sekai self-hosted GitHub Actions runner VM image. Wraps
-[`myoung34/github-runner`](https://github.com/myoung34/docker-github-actions-runner)
-as a podman quadlet on top of `linux-base-image`. Org-scoped to
-`v-sekai-multiplayer-fabric` so any repo in the org can target it via
-`runs-on: [self-hosted, harvester]`.
+Podman [quadlet](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html)
+source for a self-hosted GitHub Actions runner, run by systemd on an
+AlmaLinux host. Wraps
+[`myoung34/github-runner`](https://github.com/myoung34/docker-github-actions-runner),
+org-scoped to `v-sekai-multiplayer-fabric` so any repo in the org can
+target it via `runs-on: [self-hosted, harvester]`.
 
-Built once per release via packer; consumed by the `infra` repo as the
-qcow2 for `harvester_virtualmachine.gha_runner`.
+This repo is the source of truth for the unit; it is installed onto a
+host rather than baked into a VM image.
 
-## Why a self-hosted runner
+## Layout
 
-- LAN-internal services (Harvester API, sccache LB on
-  `192.168.1.201:7070`, future CRDB / zone-backend LBs) aren't
-  reachable from github.com-hosted runners. Self-hosted runners are.
-- `deploy.yml` runs `tofu apply` against the Harvester cluster.
-- sccache wiring ([CHI-281](https://linear.app/chibifire/issue/CHI-281))
-  is the volume use case — cached object files served at LAN speeds
-  drop ~1h engine builds to ~5-10 min.
+- `quadlets/github-runner.container` — the quadlet; pins the runner
+  image tag here.
+- `install.sh` — installs the unit, enables `podman.socket` (so the
+  runner container can mount it as `/var/run/docker.sock` for jobs that
+  spawn child containers), installs `git` on the host, creates the
+  persistent workspace dir `/var/lib/github-runner`, pre-pulls the
+  image, reloads systemd.
 
-## What's in the image
+## Install
 
-Inherits everything from `linux-base-image` (AlmaLinux 9 + podman +
-chrony + qemu-guest-agent), and adds:
+```sh
+sudo ./install.sh
+# write /etc/github-runner/env (see below)
+sudo systemctl start github-runner.service
+```
 
-- `/etc/containers/systemd/github-runner.container` — the quadlet,
-  pinning `myoung34/github-runner` tag here (bumped by this repo,
-  not by consumers).
-- `podman.socket` enabled at boot so the runner container can mount
-  it as `/var/run/docker.sock` for jobs that spawn child containers
-  (e.g. `docker run ghcr.io/opentofu/opentofu:1.12`).
-- `git` installed on the host (the myoung34 image already bundles
-  git internally; having it on the host helps diagnostics + matches
-  most CI base expectations).
+## Configuration (per-deployment, NOT in this repo)
 
-## Configuration (per-deployment, NOT baked)
-
-The infra side writes `/etc/github-runner/env` at first boot via
-cloud-init:
+Write `/etc/github-runner/env`:
 
 ```
 ACCESS_TOKEN=<gh PAT with admin:org>
@@ -47,28 +40,11 @@ LABELS=self-hosted,harvester,linux,x64
 RUNNER_SCOPE=org
 ```
 
-`ACCESS_TOKEN` lets myoung34/github-runner auto-mint registration
-tokens on each container start, so the runner re-registers
-automatically after host reboots / container restarts.
+`ACCESS_TOKEN` lets the runner auto-mint registration tokens on each
+container start, so it re-registers after host reboots / container
+restarts.
 
-## Build
+## CI
 
-CI on push to main + weekly schedule. Local:
-
-```sh
-cd packer
-bash scripts/prepare-cidata.sh
-packer init build.pkr.hcl
-packer build build.pkr.hcl
-ls ../output/
-```
-
-## Inheritance
-
-Pin the parent version explicitly in `build.pkr.hcl`:
-
-```hcl
-variable "source_image_url" {
-  default = "https://github.com/v-sekai-multiplayer-fabric/linux-base-image/releases/download/v0.1.0/linux-base-image.qcow2"
-}
-```
+`.github/workflows/lint.yml` validates the units via podman's systemd
+generator on every push/PR.
